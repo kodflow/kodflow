@@ -1,0 +1,65 @@
+# Promotions: a `promote/` branch the kodflow-ci App opens to main. `promotion`,
+# the first job, fails for any other pull request, and the rest waits for it:
+# https://github.com/kodflow/post-commit/blob/main/flow/README.md
+#
+# The push to main then starts render.yml, which publishes the images.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened]
+  # By hand, on any branch: the whole set before a promotion.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  promotion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: only a promotion
+        if: >-
+          github.event_name == 'pull_request'
+          && !(startsWith(github.head_ref, 'promote/')
+          && github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          echo "::error::this pull request is not a promotion: it goes to develop"
+          exit 1
+
+  test:
+    needs: [promotion]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test
+        run: go vet ./... && go test ./...
+      # What render.yml does next on main, without its push to `output`.
+      - name: Render, publishing nothing
+        run: go run ./cmd/profile -out dist
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  ci-main:
+    if: always()
+    needs: [promotion, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS"
