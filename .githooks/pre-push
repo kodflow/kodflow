@@ -1,15 +1,31 @@
 #!/bin/sh
 # Refuse to push a commit that could identify its author: anything but the
-# Kodflow noreply identity, or a date carrying a local UTC offset (a +0200
-# says "central Europe" to anyone who opens the .patch view).
+# kodflow noreply identity (Kodflow in older commits), or a date carrying a local
+# UTC offset (a +0200 says "central Europe" to anyone who opens the .patch view).
+#
+# Only the commits the remote does not hold yet are judged, as its tracking
+# branches tell: refusing a push hides nothing that is already public, and GitHub
+# writes its merges under its own name and offset. A remote without a tracking
+# branch, a bare URL included, has every commit judged.
 ok_email="133899878+kodflow@users.noreply.github.com"
 zero=0000000000000000000000000000000000000000
+remote=$1
 status=0
 while read -r _ local_sha _ remote_sha; do
   [ "$local_sha" = "$zero" ] && continue
-  if [ "$remote_sha" = "$zero" ]; then range="$local_sha"; else range="$remote_sha..$local_sha"; fi
-  bad=$(git log --format='%h %an <%ae> %ad | %cn <%ce> %cd' --date=format:%z "$range" |
-    grep -v "Kodflow <$ok_email> +0000 | Kodflow <$ok_email> +0000$")
+  set -- "$local_sha"
+  # What the remote itself says it holds at the end of this branch.
+  if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    set -- "$@" "^$remote_sha"
+  fi
+  if [ -n "$remote" ]; then set -- "$@" --not "--remotes=$remote"; fi
+  if ! commits=$(git log --format='%h %an <%ae> %ad | %cn <%ce> %cd' --date=format:%z "$@" --); then
+    echo "pre-push: impossible de lire les commits à pousser" >&2
+    status=1
+    continue
+  fi
+  bad=$(printf '%s\n' "$commits" | grep . |
+    grep -v "^[0-9a-f]* [Kk]odflow <$ok_email> +0000 | [Kk]odflow <$ok_email> +0000$")
   if [ -n "$bad" ]; then
     echo "pre-push: commits non anonymes (identité ou fuseau) :" >&2
     echo "$bad" >&2
